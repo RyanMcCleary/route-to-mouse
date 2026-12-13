@@ -1,0 +1,42 @@
+name: Routing problem
+description: Routing went to the wrong place, read the wrong thing, or refused.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the page address if it is public.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Diagnostic report
+      description: >-
+        Leave the mouse where it was, press NVDA+shift+numpadPlus, then paste here.
+        Check it first if the page is private: it contains text from the page.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser or application, and its version
+      placeholder: Firefox 150
+    validations:
+      required: true
+  - type: input
+    id: nvda
+    attributes:
+      label: NVDA version
+      description: The diagnostic report includes this; fill it in if you couldn't get a report.
+      placeholder: 2026.1.1
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: >-
+        The diagnostic report includes this; fill it in if you couldn't get a report.
+        Include the version number, found in Windows Settings, System, About.
+      placeholder: Windows 11 24H2 (10.0.26100)

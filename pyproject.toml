@@ -1,0 +1,265 @@
+[build-system]
+requires = ["setuptools~=80.9", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "routeToMouse"
+dynamic = ["version"]
+description = "NVDA add-on: route the browse mode cursor to the mouse"
+maintainers = [
+	{name = "Ryan McCleary", email = "remccleary@gmail.com"},
+]
+requires-python = ">=3.13,<3.14"
+classifiers = [
+	"Development Status :: 3 - Alpha",
+	"Intended Audience :: End Users/Desktop",
+	"License :: OSI Approved :: GNU General Public License v2 or later (GPLv2+)",
+	"Operating System :: Microsoft :: Windows",
+	"Programming Language :: Python :: 3",
+	"Topic :: Accessibility",
+]
+readme = "readme.md"
+license = {file = "COPYING.txt"}
+# This package is not installed as a library; every dependency is tooling used to
+# build, translate, or lint the add-on. They are declared as PEP 735 dependency groups.
+dependencies = []
+[project.urls]
+Repository = "https://github.com/RyanMcCleary/route-to-mouse"
+
+# PEP 735 dependency groups. `uv sync` installs the `dev` group by default, which
+# pulls in every tool needed to build, translate, and lint the add-on.
+[dependency-groups]
+# Build add-on & repository synchronization machinery
+build = [
+	"scons==4.10.1",
+	"Markdown==3.10",
+	"tomlkit==0.15.0",
+]
+# Translations management
+l10n = [
+	"nh3==0.3.2",
+	"crowdin-api-client==1.24.1",
+	"lxml==6.1.0",
+	"mdx_truly_sane_lists==1.3",
+	"markdown-link-attr-modifier==0.2.1",
+	"mdx-gh-links==0.4",
+]
+# Lint
+lint = [
+	"uv==0.13.4",
+	"ruff==0.14.5",
+	"prek==0.4.8",
+	"pyright[nodejs]==1.1.407",
+	# Type information for wx and comtypes, at the versions NVDA 2026.1 ships.
+	# Windows only: wxPython has no Linux wheels, so type checking runs on Windows (see CI).
+	"wxPython==4.2.4; sys_platform == 'win32'",
+	"comtypes==1.4.13; sys_platform == 'win32'",
+]
+dev = [
+	{ include-group = "build" },
+	{ include-group = "l10n" },
+	{ include-group = "lint" },
+]
+
+[tool.ruff]
+line-length = 110
+
+builtins = [
+	# translation lookup
+	"_",
+	# translation lookup
+	"ngettext",
+	# translation lookup
+	"pgettext",
+	# translation lookup
+	"npgettext",
+]
+
+include = [
+	"*.py",
+	"sconstruct",
+]
+
+exclude = [
+	".git",
+	"__pycache__",
+	".venv",
+	"buildVars.py",
+	"syncAddonTool",
+]
+
+[tool.ruff.format]
+indent-style = "tab"
+line-ending = "lf"
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
+[tool.ruff.lint]
+# On top of ruff's defaults (pycodestyle errors and pyflakes).
+extend-select = [
+	"B",  # flake8-bugbear: likely bugs
+	"BLE",  # flake8-blind-except: every `except Exception` needs a stated reason
+	"C90",  # mccabe: function complexity (limit below)
+	"I",  # isort: sorted imports
+	"PIE",  # flake8-pie: unnecessary code
+	"RUF100",  # unused noqa comments
+	"SIM",  # flake8-simplify
+	"UP",  # pyupgrade: modern syntax for the Python version NVDA ships
+]
+ignore = [
+	# indentation contains tabs
+	"W191",
+]
+logger-objects = ["logHandler.log"]
+
+[tool.ruff.lint.per-file-ignores]
+# sconscripts contains many inbuilt functions not recognised by the lint,
+# so ignore F821. The other rules are skipped for the reason given below.
+"sconstruct" = ["F821", "B", "BLE", "C90", "I", "PIE", "SIM", "UP"]
+# The build machinery comes from the add-on template unchanged, so template updates merge cleanly.
+# Check it only with the template's own rules.
+"site_scons/**" = ["B", "BLE", "C90", "I", "PIE", "SIM", "UP"]
+
+[tool.pyright]
+venvPath = ".venv"
+venv = "."
+pythonPlatform = "Windows"
+typeCheckingMode = "strict"
+# Shared with VS Code (.vscode/settings.json). Includes stubs for NVDA modules that only exist
+# after NVDA is built, which CI's plain NVDA source checkout lacks.
+stubPath = ".vscode/typings"
+
+include = [
+	"addon",
+	"tests",
+]
+
+exclude = [
+	"sconstruct",
+	".git",
+	"__pycache__",
+	".venv",
+	"site_scons",
+	".github/scripts",
+	"syncAddonTool",
+	# When excluding concrete paths relative to a directory,
+	# not matching multiple folders by name e.g. `__pycache__`,
+	# paths are relative to the configuration file.
+]
+
+# Tell pyright where to load python code from
+extraPaths = [
+	"./addon",
+	# Lets tests import the plugin package as `routeToMouse` (see tests/unit/__init__.py).
+	"./addon/globalPlugins",
+	"../nvda/source",
+	# Third-party modules NVDA bundles, such as configobj.
+	"../nvda/miscDeps/python",
+]
+
+# General config
+analyzeUnannotatedFunctions = true
+deprecateTypingAliases = true
+
+# Stricter typing
+strictParameterNoneValue = true
+strictListInference = true
+strictDictionaryInference = true
+strictSetInference = true
+
+# Compliant rules
+reportAbstractUsage = true
+reportArgumentType = true
+reportAssertAlwaysTrue = true
+reportAssertTypeFailure = true
+reportAssignmentType = true
+reportAttributeAccessIssue = true
+reportCallInDefaultInitializer = true
+reportCallIssue = true
+reportConstantRedefinition = true
+reportDuplicateImport = true
+reportFunctionMemberAccess = true
+reportGeneralTypeIssues = true
+reportImplicitOverride = true
+reportImplicitStringConcatenation = true
+reportImportCycles = true
+reportIncompatibleMethodOverride = true
+reportIncompatibleVariableOverride = true
+reportIncompleteStub = true
+reportInconsistentConstructor = true
+reportInconsistentOverload = true
+reportInvalidStringEscapeSequence = true
+reportInvalidStubStatement = true
+reportInvalidTypeArguments = true
+reportInvalidTypeForm = true
+reportInvalidTypeVarUse = true
+reportMatchNotExhaustive = true
+reportMissingImports = true
+reportMissingModuleSource = true
+reportMissingParameterType = true
+reportMissingSuperCall = true
+reportMissingTypeArgument = true
+reportNoOverloadImplementation = true
+reportOperatorIssue = true
+reportOptionalCall = true
+reportOptionalContextManager = true
+reportOptionalIterable = true
+reportOptionalMemberAccess = true
+reportOptionalOperand = true
+reportOverlappingOverload = true
+reportPossiblyUnboundVariable = true
+reportPrivateImportUsage = true
+reportPrivateUsage = true
+reportPropertyTypeMismatch = true
+reportRedeclaration = true
+reportReturnType = true
+reportSelfClsParameterName = true
+reportTypeCommentUsage = true
+reportTypedDictNotRequiredAccess = true
+reportUnboundVariable = true
+reportUndefinedVariable = true
+reportUnhashable = true
+reportUninitializedInstanceVariable = true
+reportUnnecessaryCast = true
+reportUnnecessaryComparison = true
+reportUnnecessaryContains = true
+reportUnnecessaryIsInstance = true
+reportUnnecessaryTypeIgnoreComment = true
+reportUnsupportedDunderAll = true
+reportUntypedBaseClass = true
+reportUntypedClassDecorator = true
+reportUntypedFunctionDecorator = true
+reportUntypedNamedTuple = true
+reportUnusedCallResult = true
+reportUnusedClass = true
+reportUnusedCoroutine = true
+reportUnusedExcept = true
+reportUnusedExpression = true
+reportUnusedFunction = true
+reportUnusedImport = true
+reportUnusedVariable = true
+reportWildcardImportFromLibrary = true
+
+reportDeprecated = true
+
+# Can be enabled by generating type stubs for modules via pyright CLI
+reportMissingTypeStubs = false
+
+# Bad rules
+# These are sorted alphabetically and should be enabled and moved to compliant rules section when resolved.
+
+# Rules NVDA core also turns off, for the same reason:
+# NVDA's API is only partly annotated, so these report NVDA's missing types rather than ours.
+# Our own code is fully annotated.
+reportUnknownMemberType = false
+reportUnknownVariableType = false
+reportUnknownArgumentType = false
+reportUnknownParameterType = false
+reportUnknownLambdaType = false
+# NVDA's config.conf getter returns a union pyright can't index into.
+reportIndexIssue = false
+reportOptionalSubscript = false
+
+[tool.setuptools]
+py-modules = []

@@ -1,0 +1,44 @@
+name: Type check and test
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Type check and test (NVDA ${{ matrix.nvda-ref }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest NVDA version the add-on supports (minimumNVDAVersion in buildVars.py),
+        # and NVDA's development branch, to catch API changes early.
+        nvda-ref: [ release-2026.1, master ]
+
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v7
+
+    - name: Checkout NVDA source
+      # pyright resolves NVDA's modules from ../nvda/source (extraPaths in pyproject.toml).
+      run: git clone --depth 1 --branch ${{ matrix.nvda-ref }} --no-recurse-submodules https://github.com/nvaccess/nvda.git ../nvda
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@v10.4.2
+      with:
+        enable-cache: true
+
+    - name: Install dependencies
+      run: uv sync
+
+    - name: Type check
+      run: uv run pyright
+
+    - name: Unit tests
+      run: uv run python -m unittest discover -s tests -t . -v
