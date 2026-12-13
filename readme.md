@@ -37,10 +37,9 @@ If you were in focus mode, NVDA switches to browse mode first.
 | --- | --- | --- |
 | Move the browse mode cursor to the mouse and read | `NVDA+numpadPlus` | `NVDA+control+shift+m` |
 | Change what is read afterwards (word, line or sentence) | `NVDA+control+numpadPlus` | None |
-| Copy a diagnostic report for a bug report | `NVDA+shift+numpadPlus` | None |
 
 All commands can be reassigned in NVDA menu, Preferences, Input gestures, under "Browse mode".
-In the laptop layout, the last two commands have no keys by default; assign them there if you need them.
+In the laptop layout, changing what is read has no key by default; assign one there if you need it.
 
 ### Settings
 
@@ -74,15 +73,15 @@ Elsewhere it moves to the start of the element under the mouse.
 
 If routing goes to the wrong place, says the wrong thing, or refuses:
 
-1. Leave the mouse where it is.
-1. Press `NVDA+shift+numpadPlus`.
-In the laptop layout, first assign keys to "Copies a report about the mouse and the last routing attempt" in Input gestures.
-This copies a report to the clipboard describing the mouse position and your last routing attempt.
-It changes nothing.
-1. [Open an issue](https://github.com/RyanMcCleary/route-to-mouse/issues/new/choose) and paste the report into it, along with what you expected to happen.
+1. In NVDA menu, Preferences, Settings, Privacy and Security, set "Logging level" to "debug".
+In NVDA 2026.2 and later, don't choose "debug (unredacted)", and answer Yes when NVDA warns that the log may record private data.
+1. Leave the mouse in the same place, and route again.
+1. Open NVDA menu, Tools, View log, and save the log with `control+s`.
+1. [Open an issue](https://github.com/RyanMcCleary/route-to-mouse/issues/new/choose) saying what happened and what you expected, and attach the saved log.
 Please mention the page if it's public.
+1. Set the logging level back to what it was.
 
-The report contains the text of the element under the mouse and the names of nearby elements.
+At debug level, the log contains everything NVDA said, including text from the page.
 Check it before posting if the page is private.
 
 ## License

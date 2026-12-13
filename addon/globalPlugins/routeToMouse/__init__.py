@@ -9,7 +9,6 @@ import contextlib
 from typing import Any, override
 
 import addonHandler
-import api
 import browseMode
 import config
 import controlTypes
@@ -26,7 +25,7 @@ from gui.settingsDialogs import NVDASettingsDialog, SettingsPanel
 from logHandler import log
 from scriptHandler import script
 
-from . import diagnostics, mapping
+from . import mapping
 
 addonHandler.initTranslation()
 
@@ -89,8 +88,8 @@ class RouteToMouseSettingsPanel(SettingsPanel):
 
 
 def _disableInSecureMode(cls: type) -> type:
-	# On secure screens (sign-in, UAC) the add-on does nothing: the diagnostic report
-	# writes to the clipboard and the log.
+	# Routing to the mouse isn't needed on secure screens (sign-in, UAC),
+	# so the add-on does nothing there.
 	if globalVars.appArgs.secure:
 		return globalPluginHandler.GlobalPlugin
 	return cls
@@ -104,8 +103,6 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		super().__init__()
 		config.conf.spec[CONF_SECTION] = confspec
 		NVDASettingsDialog.categoryClasses.append(RouteToMouseSettingsPanel)
-		# The trace of the most recent routing attempt, included in the diagnostic report.
-		self._lastRouteTrace: list[str] = []
 
 	@override
 	def terminate(self) -> None:
@@ -120,28 +117,22 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		gestures=iter(("kb:NVDA+numpadPlus", "kb(laptop):NVDA+control+shift+m")),
 	)
 	def script_routeToMouse(self, gesture: inputCore.InputGesture) -> None:
-		trace: list[str] = []
-		self._lastRouteTrace = trace
 		conf = _conf()
 		try:
 			x, y = winUser.getCursorPos()
-			result = mapping.resolve(x, y, conf["readMode"], conf["snapToWord"], trace)
-			self._moveCaret(result, conf["readMode"], trace)
+			result = mapping.resolve(x, y, conf["readMode"], conf["snapToWord"])
+			self._moveCaret(result, conf["readMode"])
 		except mapping.RoutingError as e:
-			trace.append(f"refused: {e}")
+			log.debug(f"Routing refused: {e}")
 			ui.message(str(e))
 		except Exception:
 			log.exception("Routing to the mouse failed")
-			trace.append("failed with an exception; see the NVDA log")
 			# Translators: reported when routing to the mouse fails unexpectedly.
-			ui.message(_("Could not route to the mouse. See the NVDA log for details."))
-		finally:
-			log.debug("\n".join(trace))
+			ui.message(_("Could not route to the mouse"))
 
-	def _moveCaret(self, result: mapping.RouteResult, readMode: str, trace: list[str]) -> None:
+	def _moveCaret(self, result: mapping.RouteResult, readMode: str) -> None:
 		ti: Any = result.treeInterceptor
 		if ti.passThrough:
-			trace.append("was in focus mode; switching to browse mode")
 			ti.passThrough = False
 			browseMode.reportPassThrough(ti)
 		ti.selection = result.caret
@@ -175,27 +166,3 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 				"sentence": _("Read sentence"),
 			}[conf["readMode"]],
 		)
-
-	@script(
-		# Translators: describes a command in the Input Gestures dialog.
-		description=_("Copies a report about the mouse and the last routing attempt, for bug reports"),
-		gesture="kb:NVDA+shift+numpadPlus",
-	)
-	def script_diagnose(self, gesture: inputCore.InputGesture) -> None:
-		trace: list[str] = ["=== Route to Mouse diagnostic report ==="]
-		try:
-			trace.append(f"add-on version: {addonHandler.getCodeAddon().version}")
-			diagnostics.environmentReport(trace)
-		except Exception:
-			log.exception("Route to Mouse diagnostics failed")
-			trace.append("diagnostics failed with an exception; see the NVDA log")
-		trace.append("")
-		trace.extend(self._lastRouteTrace or ["(no routing attempt since NVDA started)"])
-		report = "\n".join(trace)
-		log.info(report)
-		if api.copyToClip(report):
-			# Translators: reported after the diagnostic report is copied.
-			ui.message(_("Diagnostic report copied to the clipboard"))
-		else:
-			# Translators: reported when the diagnostic report could not be copied.
-			ui.message(_("Could not copy the report. It is in the NVDA log."))

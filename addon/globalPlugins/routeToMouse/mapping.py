@@ -9,10 +9,8 @@
 
 """Map a screen point to a position in a browse mode document.
 
-Every function takes a ``trace`` list and appends a line per decision it makes.
-Routing keeps the trace for the diagnostic report (NVDA+shift+numpadPlus),
-so a tester can say exactly what went wrong.
 Nothing here speaks or moves anything; the caller acts on the result.
+When routing falls back or fails, the reason is logged at debug level.
 
 Kept free of GlobalPlugin state so it can later move into NVDA core
 (BrowseModeDocumentTreeInterceptor and the gecko_ia2 virtual buffer).
@@ -20,6 +18,7 @@ Kept free of GlobalPlugin state so it can later move into NVDA core
 
 from __future__ import annotations
 
+import contextlib
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -46,7 +45,6 @@ from .textOffsets import (
 	utf16Len,
 	utf16ToIndex,
 )
-from .tracing import bufferOffsets, describe, describeTreeInterceptor, offsets, textPreview
 
 addonHandler.initTranslation()
 
@@ -101,10 +99,19 @@ def _iAccessibleText(obj: NVDAObject) -> Any:
 	return getattr(obj, "IAccessibleTextObject", None)
 
 
+def _bufferOffsets(info: textInfos.TextInfo) -> textInfos.offsets.Offsets | None:
+	"""The start and end offsets of a browse mode TextInfo, or None for other kinds of TextInfo.
+
+	Uses getattr because TextInfo defines ``bookmark`` as a property without declaring its type.
+	"""
+	bookmark: object = getattr(info, "bookmark", None)
+	return bookmark if isinstance(bookmark, textInfos.offsets.Offsets) else None
+
+
 # --- Hit testing ---------------------------------------------------------------------------------
 
 
-def hitTest(x: int, y: int, trace: list[str]) -> NVDAObject | None:
+def _hitTest(x: int, y: int) -> NVDAObject | None:
 	"""The deepest object at (x, y), or None if there is no reliable answer.
 
 	Chromium sometimes answers from a cache (the document root,
@@ -112,45 +119,28 @@ def hitTest(x: int, y: int, trace: list[str]) -> NVDAObject | None:
 	so retry until the result actually contains the point.
 	"""
 	point = locationHelper.Point(x, y)
-	for attempt in range(HIT_TEST_RETRIES):
+	for _attempt in range(HIT_TEST_RETRIES):
 		try:
 			obj = api.getDesktopObject().objectFromPoint(x, y)
-		except COMError as e:
+		except COMError:
 			obj = None
-			trace.append(f"objectFromPoint attempt {attempt} failed: {e!r}")
-		loc = location(obj) if obj is not None else None
-		containsPoint = loc is not None and point in loc
-		role = obj.role if obj is not None else None
-		trace.append(
-			f"hit test attempt {attempt}: "
-			+ f"role={getattr(role, 'name', role)} location={loc} containsPoint={containsPoint}",
-		)
-		if obj is not None and role != controlTypes.Role.DOCUMENT and containsPoint:
-			trace.append(f"hit: {describe(obj)}")
-			return obj
+		if obj is not None and obj.role != controlTypes.Role.DOCUMENT:
+			loc = location(obj)
+			if loc is not None and point in loc:
+				return obj
 		time.sleep(HIT_TEST_RETRY_DELAY)
-	trace.append("hit test never returned an object containing the point")
+	log.debug(f"No object containing ({x},{y}) after {HIT_TEST_RETRIES} hit tests")
 	return None
 
 
-def treeInterceptorAt(
-	obj: NVDAObject | None,
-	trace: list[str],
-) -> treeInterceptorHandler.TreeInterceptor | None:
+def _treeInterceptorAt(obj: NVDAObject) -> treeInterceptorHandler.TreeInterceptor | None:
 	"""The tree interceptor containing obj, or failing that, the focus's."""
-	focusTI = api.getFocusObject().treeInterceptor
-	objTI = treeInterceptorHandler.getTreeInterceptor(obj) if obj is not None else None
-	trace.append(f"focus.treeInterceptor: {describeTreeInterceptor(focusTI)}")
-	trace.append(
-		f"treeInterceptor containing hit: {describeTreeInterceptor(objTI)} sameAsFocusTI={objTI is focusTI}",
-	)
-	return objTI or focusTI
+	return treeInterceptorHandler.getTreeInterceptor(obj) or api.getFocusObject().treeInterceptor
 
 
-def mapToBuffer(
+def _mapToBuffer(
 	ti: browseMode.BrowseModeDocumentTreeInterceptor,
 	obj: NVDAObject,
-	trace: list[str],
 ) -> tuple[textInfos.TextInfo, NVDAObject] | None:
 	"""Find the nearest of obj and its ancestors that the browse mode document contains.
 
@@ -160,28 +150,22 @@ def mapToBuffer(
 	:return: The TextInfo covering that object, and the object; or None.
 	"""
 	cur: NVDAObject | None = obj
-	for level in range(MAX_ANCESTORS):
+	for _level in range(MAX_ANCESTORS):
 		if cur is None:
-			trace.append(f"  level {level}: reached None")
 			break
 		try:
-			info = ti.makeTextInfo(cur)
+			return ti.makeTextInfo(cur), cur
 		except LookupError:
-			trace.append(f"  level {level}: not in the document :: {describe(cur)}")
 			if cur == ti.rootNVDAObject:
-				trace.append("  reached document root without success")
 				break
 			cur = cur.parent
-			continue
-		trace.append(f"  level {level}: OK {offsets(info)} text={textPreview(info)} :: {describe(cur)}")
-		return info, cur
 	return None
 
 
 # --- Precise (character level) mapping via IAccessible2 ------------------------------------------
 
 
-def _offsetAtPoint(obj: NVDAObject, x: int, y: int, trace: list[str]) -> tuple[int, bool] | None:
+def _offsetAtPoint(obj: NVDAObject, x: int, y: int) -> tuple[int, bool] | None:
 	"""Ask the browser which character of obj's IAccessibleText is at (x, y).
 
 	:return: The character's offset, and whether its on-screen box contains the point;
@@ -189,26 +173,19 @@ def _offsetAtPoint(obj: NVDAObject, x: int, y: int, trace: list[str]) -> tuple[i
 	"""
 	textObj = _iAccessibleText(obj)
 	if textObj is None:
-		trace.append(f"    {describe(obj)}: no IAccessibleText")
 		return None
 	try:
 		nChars: int = textObj.nCharacters
 		offset: int = textObj.OffsetAtPoint(x, y, IA2.IA2_COORDTYPE_SCREEN_RELATIVE)
-	except COMError as e:
-		trace.append(f"    OffsetAtPoint failed: {e!r}")
+	except COMError:
+		log.debug("IAccessibleText OffsetAtPoint failed", exc_info=True)
 		return None
 	if offset < 0 or offset >= nChars:
-		trace.append(f"    OffsetAtPoint={offset} (nCharacters={nChars}): no character")
 		return None
 	extents = _charExtents(obj, offset)
 	contains = extents is not None and locationHelper.Point(x, y) in extents
-	trace.append(
-		f"    OffsetAtPoint={offset} char={_ia2Text(obj, offset, offset + 1)!r} nCharacters={nChars} "
-		+ f"extents={extents} containsPoint={contains}",
-	)
 	# Chromium returns 0 rather than -1 when there is no character at the point.
 	if offset == 0 and not contains:
-		trace.append("    rejecting offset 0: its extents don't contain the point (Chromium 'no character')")
 		return None
 	return offset, contains
 
@@ -239,7 +216,7 @@ def _charExtents(obj: NVDAObject, offset: int) -> locationHelper.RectLTWH | None
 
 def _collectChunks(rangeInfo: textInfos.TextInfo) -> list[Chunk]:
 	"""The runs of text in rangeInfo, with the IAccessible2 object and offset each came from."""
-	bounds = bufferOffsets(rangeInfo)
+	bounds = _bufferOffsets(rangeInfo)
 	if bounds is None:
 		return []
 	bufferOffset = bounds.startOffset
@@ -257,12 +234,7 @@ def _collectChunks(rangeInfo: textInfos.TextInfo) -> list[Chunk]:
 	return chunks
 
 
-def _textChildStartInParent(
-	child: NVDAObject,
-	parent: NVDAObject,
-	childOffset: int,
-	trace: list[str],
-) -> int | None:
+def _textChildStartInParent(child: NVDAObject, parent: NVDAObject, childOffset: int) -> int | None:
 	"""Offset in parent's IAccessibleText where a static text child's text starts.
 
 	Chromium's hypertext includes static text children's text inline.
@@ -274,40 +246,36 @@ def _textChildStartInParent(
 	parentText = _ia2Text(parent)
 	childText = _ia2Text(child)
 	if parentText is None or not childText:
-		trace.append("    parent or child has no IA2 text")
 		return None
 	candidates = utf16Find(parentText, childText)
 	if not candidates:
-		trace.append(f"    child text {childText[:30]!r} not found in parent text")
+		log.debug("Static text not found in its parent's text")
 		return None
 	if len(candidates) == 1:
-		trace.append(f"    child text found once in parent, at {candidates[0]}")
 		return candidates[0]
 	want = _charExtents(child, childOffset)
-	for c in candidates:
-		if want is not None and _charExtents(parent, c + childOffset) == want:
-			trace.append(f"    child text occurs {len(candidates)}x; picked {c} by matching extents")
-			return c
-	trace.append(f"    child text occurs {len(candidates)}x and no extents matched")
+	if want is not None:
+		for c in candidates:
+			if _charExtents(parent, c + childOffset) == want:
+				return c
+	log.debug(f"Static text occurs {len(candidates)} times in its parent, and none matched on screen")
 	return None
 
 
-def _embeddedChildStartInParent(child: NVDAObject, trace: list[str]) -> int | None:
+def _embeddedChildStartInParent(child: NVDAObject) -> int | None:
 	"""Offset of the object replacement character that stands for a non-text child in its parent's text."""
 	iAccessible: Any = getattr(child, "IAccessibleObject", None)  # comtypes COM pointer
 	if iAccessible is None:
-		trace.append("    child is not an IAccessible object")
 		return None
 	try:
 		startIndex: int = iAccessible.QueryInterface(IA2.IAccessibleHyperlink).startIndex
-	except COMError as e:
-		trace.append(f"    no IAccessibleHyperlink on child: {e!r}")
+	except COMError:
+		log.debug("Embedded child has no IAccessibleHyperlink")
 		return None
-	trace.append(f"    embedded child at parent offset {startIndex} (IAccessibleHyperlink)")
 	return startIndex
 
 
-def _textLeafAtPoint(hit: NVDAObject, x: int, y: int, trace: list[str]) -> tuple[NVDAObject, int] | None:
+def _textLeafAtPoint(hit: NVDAObject, x: int, y: int) -> tuple[NVDAObject, int] | None:
 	"""The text leaf and character offset under (x, y).
 
 	Chromium hit tests a static text by its bounding box, which for wrapped text spans lines it
@@ -315,13 +283,12 @@ def _textLeafAtPoint(hit: NVDAObject, x: int, y: int, trace: list[str]) -> tuple
 	If the character Chromium reports isn't actually under the point,
 	try the leaf's static text siblings instead.
 	"""
-	found = _offsetAtPoint(hit, x, y, trace)
+	found = _offsetAtPoint(hit, x, y)
 	if found is not None and found[1]:
 		return hit, found[0]
 	parent = hit.parent
 	if parent is None or hit.role != controlTypes.Role.STATICTEXT:
 		return None
-	trace.append("    hit character isn't under the point; trying sibling text runs")
 	point = locationHelper.Point(x, y)
 	for sibling in parent.children:
 		if sibling == hit or sibling.role != controlTypes.Role.STATICTEXT:
@@ -329,11 +296,9 @@ def _textLeafAtPoint(hit: NVDAObject, x: int, y: int, trace: list[str]) -> tuple
 		loc = location(sibling)
 		if loc is None or point not in loc:
 			continue
-		trace.append(f"    sibling {describe(sibling)}")
-		found = _offsetAtPoint(sibling, x, y, trace)
+		found = _offsetAtPoint(sibling, x, y)
 		if found is not None and found[1]:
 			return sibling, found[0]
-	trace.append("    no sibling has a character under the point")
 	return None
 
 
@@ -343,7 +308,6 @@ def preciseCaret(
 	mapped: NVDAObject,
 	rangeInfo: textInfos.TextInfo,
 	point: tuple[int, int],
-	trace: list[str],
 ) -> textInfos.TextInfo | None:
 	"""Map the point to a character in the browse mode buffer.
 
@@ -353,66 +317,55 @@ def preciseCaret(
 	The leaf offset is translated up the tree one parent at a time,
 	and matched against the buffer's tagged chunks at each level.
 
-	:param mapped: The ancestor of hit that mapToBuffer found; the search stops there.
+	:param mapped: The ancestor of hit that _mapToBuffer found; the search stops there.
 	:param rangeInfo: The TextInfo covering mapped.
 	:return: A collapsed TextInfo at the character, or None.
 	"""
-	trace.append("precise mapping:")
-	leaf = _textLeafAtPoint(hit, *point, trace)
+	leaf = _textLeafAtPoint(hit, *point)
 	if leaf is None:
-		trace.append("  precise mapping failed")
+		log.debug("No character under the mouse")
 		return None
 	obj, offset = leaf
 	chunks = _collectChunks(rangeInfo)
-	trace.append(f"  collected {len(chunks)} chunks")
 	for _level in range(MAX_ANCESTORS):
 		uniqueID = _ia2UniqueID(obj)
 		match = matchChunk(chunks, uniqueID, offset) if uniqueID is not None else None
 		if match is not None:
-			chunk, bufferOffset = match
-			trace.append(
-				f"    matched chunk buf={chunk.bufferOffset} len={chunk.length} ia2Start={chunk.ia2Offset} "
-				+ f"text={chunk.text[:40]!r} -> buffer offset {bufferOffset}",
-			)
+			_, bufferOffset = match
 			return ti.makeTextInfo(textInfos.offsets.Offsets(bufferOffset, bufferOffset))
 		parent = obj.parent
 		if obj == mapped or parent is None:
 			break
 		if obj.role == controlTypes.Role.STATICTEXT:
-			childStart = _textChildStartInParent(obj, parent, offset, trace)
+			childStart = _textChildStartInParent(obj, parent, offset)
 			parentOffset = None if childStart is None else childStart + offset
 		else:
-			parentOffset = _embeddedChildStartInParent(obj, trace)
+			parentOffset = _embeddedChildStartInParent(obj)
 		if parentOffset is None:
 			break
 		obj, offset = parent, parentOffset
-		trace.append(f"  up to {describe(obj)} offset={offset}")
-	trace.append("  precise mapping failed")
+	log.debug(f"No browse mode text matched the character under the mouse ({len(chunks)} text runs)")
 	return None
 
 
 def sentenceAt(
 	ti: browseMode.BrowseModeDocumentTreeInterceptor,
 	target: textInfos.TextInfo,
-	trace: list[str],
 ) -> textInfos.TextInfo | None:
 	"""The sentence containing the collapsed position target, within its paragraph; or None.
 
 	NVDA 2026.3 and later segment sentences themselves (ICU, UAX #29) through UNIT_SENTENCE.
 	Older versions raise NotImplementedError, and a simple punctuation rule is used instead.
 	"""
-	try:
+	with contextlib.suppress(NotImplementedError):
 		info = target.copy()
 		info.expand(textInfos.UNIT_SENTENCE)
 		if not info.isCollapsed:
-			trace.append(f"sentence via NVDA UNIT_SENTENCE: {offsets(info)} {textPreview(info)}")
 			return info
-	except NotImplementedError:
-		trace.append("UNIT_SENTENCE not supported by this NVDA; using punctuation rule")
 	para = target.copy()
 	para.expand(textInfos.UNIT_PARAGRAPH)
-	paraBounds = bufferOffsets(para)
-	targetBounds = bufferOffsets(target)
+	paraBounds = _bufferOffsets(para)
+	targetBounds = _bufferOffsets(target)
 	if paraBounds is None or targetBounds is None:
 		return None
 	text = para.text
@@ -424,71 +377,77 @@ def sentenceAt(
 	if bounds is None:
 		return None
 	start, end = bounds
-	info = ti.makeTextInfo(
+	return ti.makeTextInfo(
 		textInfos.offsets.Offsets(
 			paraStart + utf16Len(text[:start]),
 			paraStart + utf16Len(text[:end]),
 		),
 	)
-	trace.append(f"sentence in paragraph {offsets(para)}: {offsets(info)} {textPreview(info)}")
-	return info
 
 
 # --- Entry point ---------------------------------------------------------------------------------
 
 
-def resolve(x: int, y: int, readMode: str, snapToWord: bool, trace: list[str]) -> RouteResult:
+def resolve(x: int, y: int, readMode: str, snapToWord: bool) -> RouteResult:
 	"""Work out where the browse mode caret should go for screen point (x, y).
 
 	Changes nothing.
 
 	:raises RoutingError: If routing should be refused. The message is meant to be spoken.
 	"""
-	trace.append(f"=== route to ({x},{y}) readMode={readMode} snapToWord={snapToWord} ===")
-	hit = hitTest(x, y, trace)
+	hit = _hitTest(x, y)
 	if hit is None:
 		# Translators: reported when nothing usable is under the mouse pointer.
 		raise RoutingError(_("Nothing under the mouse"))
-	ti = _readyDocumentAt(hit, trace)
-	trace.append(f"mapping hit object into {type(ti).__name__}:")
-	mapped = mapToBuffer(ti, hit, trace)
+	ti = _readyDocumentAt(hit)
+	mapped = _mapToBuffer(ti, hit)
 	if mapped is None:
 		# Translators: reported when the object under the mouse can't be found in the document.
 		raise RoutingError(_("Could not find mouse position in document"))
 	rangeInfo, mappedObj = mapped
-	trace.append(f"mapped to: {describe(mappedObj)}")
+	# Only the document itself is under the mouse; its start is the top of the page.
 	if mappedObj == ti.rootNVDAObject:
-		trace.append("abort: only the document root is under the mouse; refusing to route to top of page")
 		raise RoutingError(_("Nothing under the mouse"))
-	caret = _preciseCaretOrNone(ti, hit, mappedObj, rangeInfo, (x, y), trace)
+	caret = _preciseCaretOrNone(ti, hit, mappedObj, rangeInfo, (x, y))
 	isPrecise = caret is not None
 	if caret is None:
-		_refuseHugeFallback(ti, mappedObj, trace)
-		trace.append("falling back to start of mapped object")
+		_refuseHugeFallback(ti, mappedObj)
+		log.debug(f"Routing to the start of the {mappedObj.role.name} under the mouse")
 		caret = rangeInfo.copy()
 	elif snapToWord:
 		caret.expand(textInfos.UNIT_WORD)
-		trace.append(f"snapping to word {offsets(caret)} {caret.text!r}")
 	caret.collapse()
 	sentence = None
 	# Without a precise position there is no particular sentence under the mouse.
 	if readMode == "sentence" and isPrecise:
-		sentence = sentenceAt(ti, caret, trace)
-		if sentence is None:
-			trace.append("sentence mode: no sentence found; staying put")
-		else:
+		sentence = sentenceAt(ti, caret)
+		if sentence is not None:
 			caret = sentence.copy()
 			caret.collapse()
-			trace.append(f"sentence mode: moving caret to sentence start {offsets(caret)}")
+	_logRoute(x, y, hit, caret, isPrecise)
 	return RouteResult(treeInterceptor=ti, caret=caret, sentence=sentence)
 
 
-def _readyDocumentAt(hit: NVDAObject, trace: list[str]) -> browseMode.BrowseModeDocumentTreeInterceptor:
+def _logRoute(x: int, y: int, hit: NVDAObject, caret: textInfos.TextInfo, isPrecise: bool) -> None:
+	"""Log one line summarizing a routing attempt, to find it in a tester's log."""
+	if not log.isEnabledFor(log.DEBUG):
+		return
+	appName = getattr(hit.appModule, "appName", None)
+	bounds = _bufferOffsets(caret)
+	position = bounds.startOffset if bounds is not None else None
+	how = "the character under the mouse" if isPrecise else "the start of the element"
+	log.debug(
+		f"Routing to the mouse at ({x},{y}): hit {hit.role.name} ({type(hit).__name__} in {appName}); "
+		+ f"moving to {how}, buffer offset {position}",
+	)
+
+
+def _readyDocumentAt(hit: NVDAObject) -> browseMode.BrowseModeDocumentTreeInterceptor:
 	"""The browse mode document containing hit.
 
 	:raises RoutingError: If there is none, or it hasn't finished loading.
 	"""
-	ti = treeInterceptorAt(hit, trace)
+	ti = _treeInterceptorAt(hit)
 	if not isinstance(ti, browseMode.BrowseModeDocumentTreeInterceptor):
 		# Translators: reported when the mouse is not over a document that has browse mode.
 		raise RoutingError(_("Not in a browse mode document"))
@@ -504,33 +463,22 @@ def _preciseCaretOrNone(
 	mapped: NVDAObject,
 	rangeInfo: textInfos.TextInfo,
 	point: tuple[int, int],
-	trace: list[str],
 ) -> textInfos.TextInfo | None:
 	"""preciseCaret, but returning None if it fails unexpectedly.
 
 	Precise mapping is an improvement on routing to the start of the paragraph,
 	and relies on browser behaviour that varies,
 	so an unexpected error here falls back to the paragraph rather than refusing to route.
-	The error is logged at debug level and recorded in the trace.
+	The error is logged at debug level.
 	"""
 	try:
-		caret = preciseCaret(ti, hit, mapped, rangeInfo, point, trace)
-	except Exception as e:  # noqa: BLE001 - see the docstring
+		return preciseCaret(ti, hit, mapped, rangeInfo, point)
+	except Exception:  # noqa: BLE001 - see the docstring
 		log.debugWarning("Precise routing failed; falling back to the paragraph", exc_info=True)
-		trace.append(f"precise mapping raised {e!r}")
 		return None
-	if caret is not None:
-		char = caret.copy()
-		char.expand(textInfos.UNIT_CHARACTER)
-		trace.append(f"precise target: {offsets(caret)} char={char.text!r}")
-	return caret
 
 
-def _refuseHugeFallback(
-	ti: browseMode.BrowseModeDocumentTreeInterceptor,
-	mapped: NVDAObject,
-	trace: list[str],
-) -> None:
+def _refuseHugeFallback(ti: browseMode.BrowseModeDocumentTreeInterceptor, mapped: NVDAObject) -> None:
 	"""Refuse to fall back to the start of an object taller than the window.
 
 	When the mouse is over blank space, the object found is a large container,
@@ -541,9 +489,5 @@ def _refuseHugeFallback(
 	mappedLoc = location(mapped)
 	rootLoc = location(ti.rootNVDAObject)
 	if mappedLoc is not None and rootLoc is not None and mappedLoc.height > rootLoc.height:
-		trace.append(
-			"abort: no text under the mouse and mapped object is taller than the viewport "
-			+ f"({mappedLoc.height} > {rootLoc.height}); not jumping to its start",
-		)
 		# Translators: reported when the mouse is over blank space rather than text.
 		raise RoutingError(_("No text under the mouse"))
