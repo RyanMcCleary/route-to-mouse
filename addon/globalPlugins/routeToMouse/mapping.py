@@ -112,7 +112,6 @@ def hitTest(x: int, y: int, trace: list[str]) -> NVDAObject | None:
 	so retry until the result actually contains the point.
 	"""
 	point = locationHelper.Point(x, y)
-	start = time.perf_counter()
 	for attempt in range(HIT_TEST_RETRIES):
 		try:
 			obj = api.getDesktopObject().objectFromPoint(x, y)
@@ -123,7 +122,7 @@ def hitTest(x: int, y: int, trace: list[str]) -> NVDAObject | None:
 		containsPoint = loc is not None and point in loc
 		role = obj.role if obj is not None else None
 		trace.append(
-			f"hit test attempt {attempt} (+{(time.perf_counter() - start) * 1000:.0f}ms): "
+			f"hit test attempt {attempt}: "
 			+ f"role={getattr(role, 'name', role)} location={loc} containsPoint={containsPoint}",
 		)
 		if obj is not None and role != controlTypes.Role.DOCUMENT and containsPoint:
@@ -258,16 +257,6 @@ def _collectChunks(rangeInfo: textInfos.TextInfo) -> list[Chunk]:
 	return chunks
 
 
-def _logChunks(chunks: list[Chunk], trace: list[str]) -> None:
-	trace.append("    chunks in range:")
-	for c in chunks[:15]:
-		trace.append(
-			f"      buf={c.bufferOffset} len={c.length} id={c.uniqueID} ia2Start={c.ia2Offset} text={c.text[:30]!r}",
-		)
-	if len(chunks) > 15:
-		trace.append(f"      … {len(chunks) - 15} more")
-
-
 def _textChildStartInParent(
 	child: NVDAObject,
 	parent: NVDAObject,
@@ -369,19 +358,13 @@ def preciseCaret(
 	:return: A collapsed TextInfo at the character, or None.
 	"""
 	trace.append("precise mapping:")
-	start = time.perf_counter()
-
-	def elapsed() -> str:
-		return f"{(time.perf_counter() - start) * 1000:.0f}ms"
-
 	leaf = _textLeafAtPoint(hit, *point, trace)
 	if leaf is None:
-		trace.append(f"  precise mapping failed after {elapsed()}")
+		trace.append("  precise mapping failed")
 		return None
 	obj, offset = leaf
-	tHit = elapsed()
 	chunks = _collectChunks(rangeInfo)
-	trace.append(f"  OffsetAtPoint done at {tHit}; collected {len(chunks)} chunks at {elapsed()}")
+	trace.append(f"  collected {len(chunks)} chunks")
 	for _level in range(MAX_ANCESTORS):
 		uniqueID = _ia2UniqueID(obj)
 		match = matchChunk(chunks, uniqueID, offset) if uniqueID is not None else None
@@ -391,7 +374,6 @@ def preciseCaret(
 				f"    matched chunk buf={chunk.bufferOffset} len={chunk.length} ia2Start={chunk.ia2Offset} "
 				+ f"text={chunk.text[:40]!r} -> buffer offset {bufferOffset}",
 			)
-			trace.append(f"  precise mapping took {elapsed()}")
 			return ti.makeTextInfo(textInfos.offsets.Offsets(bufferOffset, bufferOffset))
 		parent = obj.parent
 		if obj == mapped or parent is None:
@@ -405,8 +387,7 @@ def preciseCaret(
 			break
 		obj, offset = parent, parentOffset
 		trace.append(f"  up to {describe(obj)} offset={offset}")
-	_logChunks(chunks, trace)
-	trace.append(f"  precise mapping failed after {elapsed()}")
+	trace.append("  precise mapping failed")
 	return None
 
 

@@ -27,7 +27,6 @@ from logHandler import log
 from scriptHandler import script
 
 from . import diagnostics, mapping
-from .tracing import offsets
 
 addonHandler.initTranslation()
 
@@ -147,7 +146,6 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			browseMode.reportPassThrough(ti)
 		ti.selection = result.caret
 		after = ti.makeTextInfo(textInfos.POSITION_CARET)
-		trace.append(f"caret after set: {offsets(after)} (wanted {offsets(result.caret)})")
 		if readMode == "sentence" and result.sentence is not None:
 			_ = speech.speakTextInfo(result.sentence, reason=controlTypes.OutputReason.CARET)
 			return
