@@ -6,6 +6,8 @@
 """Pure text and offset calculations used by routing.
 
 This module imports nothing from NVDA, so it can be unit tested without NVDA running.
+Converting between Python string indices and UTF-16 offsets is left to the caller,
+which uses NVDA's textUtils.
 """
 
 from __future__ import annotations
@@ -37,29 +39,25 @@ class Chunk(NamedTuple):
 	text: str
 
 
-def utf16Len(text: str) -> int:
-	"""Length of text in UTF-16 code units, which is how both browse mode and IAccessible2 count."""
-	return len(text.encode("utf_16_le")) // 2
-
-
-def utf16ToIndex(text: str, utf16Offset: int) -> int:
-	"""The Python string index of the character at UTF-16 offset utf16Offset in text."""
-	return len(text.encode("utf_16_le")[: utf16Offset * 2].decode("utf_16_le", "ignore"))
-
-
-def utf16Find(haystack: str, needle: str) -> list[int]:
-	"""All UTF-16 offsets at which needle occurs in haystack, including overlapping ones."""
+def findAll(haystack: str, needle: str) -> list[int]:
+	"""All indices at which needle occurs in haystack, including overlapping ones."""
 	result: list[int] = []
 	i = haystack.find(needle)
 	while i >= 0:
-		result.append(utf16Len(haystack[:i]))
+		result.append(i)
 		i = haystack.find(needle, i + 1)
 	return result
 
 
-def chunkFromFormat(bufferOffset: int, text: str, formatField: Mapping[str, object]) -> Chunk | None:
+def chunkFromFormat(
+	bufferOffset: int,
+	text: str,
+	length: int,
+	formatField: Mapping[str, object],
+) -> Chunk | None:
 	"""Build a Chunk from the format field browse mode attaches to a run of text.
 
+	:param length: The length of text in UTF-16 code units.
 	:return: The chunk, or None if the run isn't tagged with its IAccessible2 origin.
 	"""
 	uniqueID = formatField.get("ia2TextUniqueID")
@@ -72,7 +70,7 @@ def chunkFromFormat(bufferOffset: int, text: str, formatField: Mapping[str, obje
 			+ int(str(formatField.get("strippedCharsFromStart", 0)))
 			+ int(str(formatField.get("_offsetFromStartOfNode", 0)))
 		)
-		return Chunk(bufferOffset, utf16Len(text), int(str(uniqueID)), ia2Offset, text)
+		return Chunk(bufferOffset, length, int(str(uniqueID)), ia2Offset, text)
 	except ValueError:
 		return None
 

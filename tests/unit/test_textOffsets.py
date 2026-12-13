@@ -7,49 +7,28 @@
 
 import unittest
 
-from routeToMouse.textOffsets import (
-	Chunk,
-	chunkFromFormat,
-	matchChunk,
-	sentenceBounds,
-	utf16Find,
-	utf16Len,
-	utf16ToIndex,
-)
-
-_EMOJI = "\U0001f600"
-"""A character outside the Basic Multilingual Plane, which takes two UTF-16 code units."""
+from routeToMouse.textOffsets import Chunk, chunkFromFormat, findAll, matchChunk, sentenceBounds
 
 
-class TestUtf16(unittest.TestCase):
-	def test_lenCountsSurrogatePairsAsTwo(self) -> None:
-		self.assertEqual(utf16Len("abc"), 3)
-		self.assertEqual(utf16Len(f"a{_EMOJI}b"), 4)
-		self.assertEqual(utf16Len(""), 0)
+class TestFindAll(unittest.TestCase):
+	def test_includesOverlappingMatches(self) -> None:
+		self.assertEqual(findAll("aaa", "aa"), [0, 1])
+		self.assertEqual(findAll("the the", "the"), [0, 4])
 
-	def test_toIndexSkipsSurrogatePairs(self) -> None:
-		text = f"a{_EMOJI}bc"
-		self.assertEqual(utf16ToIndex(text, 0), 0)
-		self.assertEqual(utf16ToIndex(text, 1), 1)
-		# UTF-16 offset 3 is "b", which is Python index 2.
-		self.assertEqual(utf16ToIndex(text, 3), 2)
-		self.assertEqual(utf16ToIndex(text, 4), 3)
-
-	def test_findReturnsUtf16OffsetsIncludingOverlaps(self) -> None:
-		self.assertEqual(utf16Find("aaa", "aa"), [0, 1])
-		self.assertEqual(utf16Find(f"{_EMOJI} the the", "the"), [3, 7])
-		self.assertEqual(utf16Find("abc", "x"), [])
+	def test_noMatch(self) -> None:
+		self.assertEqual(findAll("abc", "x"), [])
 
 
 class TestChunkFromFormat(unittest.TestCase):
 	def test_untaggedTextIsNotAChunk(self) -> None:
-		self.assertIsNone(chunkFromFormat(0, "text", {}))
-		self.assertIsNone(chunkFromFormat(0, "text", {"ia2TextUniqueID": "-5"}))
+		self.assertIsNone(chunkFromFormat(0, "text", 4, {}))
+		self.assertIsNone(chunkFromFormat(0, "text", 4, {"ia2TextUniqueID": "-5"}))
 
 	def test_ia2OffsetIncludesStrippedAndNodeOffsets(self) -> None:
 		chunk = chunkFromFormat(
 			100,
 			"text",
+			4,
 			{
 				"ia2TextUniqueID": "-5",
 				"ia2TextStartOffset": "10",
@@ -59,14 +38,10 @@ class TestChunkFromFormat(unittest.TestCase):
 		)
 		self.assertEqual(chunk, Chunk(100, 4, -5, 15, "text"))
 
-	def test_lengthIsInUtf16CodeUnits(self) -> None:
-		chunk = chunkFromFormat(0, _EMOJI, {"ia2TextUniqueID": 1, "ia2TextStartOffset": 0})
-		self.assertIsNotNone(chunk)
-		assert chunk is not None
-		self.assertEqual(chunk.length, 2)
-
 	def test_malformedNumbersAreNotAChunk(self) -> None:
-		self.assertIsNone(chunkFromFormat(0, "text", {"ia2TextUniqueID": "x", "ia2TextStartOffset": "0"}))
+		self.assertIsNone(
+			chunkFromFormat(0, "text", 4, {"ia2TextUniqueID": "x", "ia2TextStartOffset": "0"}),
+		)
 
 
 class TestMatchChunk(unittest.TestCase):

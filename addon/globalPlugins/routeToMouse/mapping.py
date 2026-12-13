@@ -21,7 +21,7 @@ from __future__ import annotations
 import contextlib
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import addonHandler
 import api
@@ -35,16 +35,9 @@ from comInterfaces import IAccessible2Lib as IA2
 from comtypes import COMError
 from logHandler import log
 from NVDAObjects import NVDAObject
+from textUtils import WideStringOffsetConverter
 
-from .textOffsets import (
-	Chunk,
-	chunkFromFormat,
-	matchChunk,
-	sentenceBounds,
-	utf16Find,
-	utf16Len,
-	utf16ToIndex,
-)
+from .textOffsets import Chunk, chunkFromFormat, findAll, matchChunk, sentenceBounds
 
 addonHandler.initTranslation()
 
@@ -103,6 +96,15 @@ def _bufferOffsets(info: textInfos.TextInfo) -> textInfos.offsets.Offsets | None
 	"""
 	bookmark: object = getattr(info, "bookmark", None)
 	return bookmark if isinstance(bookmark, textInfos.offsets.Offsets) else None
+
+
+def _utf16Offset(converter: WideStringOffsetConverter, index: int) -> int:
+	"""The UTF-16 offset of Python string index ``index`` in the converter's text.
+
+	``strToEncodedOffsets`` is declared as returning ``int | tuple[int, int]``,
+	but always returns an int when given no end.
+	"""
+	return cast(int, converter.strToEncodedOffsets(index))
 
 
 # --- Hit testing ---------------------------------------------------------------------------------
@@ -224,9 +226,12 @@ def _collectChunks(rangeInfo: textInfos.TextInfo) -> list[Chunk]:
 			if field.command == "formatChange" and isinstance(field.field, textInfos.FormatField):
 				currentFormat = field.field
 			continue
-		if currentFormat is not None and (chunk := chunkFromFormat(bufferOffset, field, currentFormat)):
+		length = WideStringOffsetConverter(field).encodedStringLength
+		if currentFormat is not None and (
+			chunk := chunkFromFormat(bufferOffset, field, length, currentFormat)
+		):
 			chunks.append(chunk)
-		bufferOffset += utf16Len(field)
+		bufferOffset += length
 		currentFormat = None
 	return chunks
 
@@ -244,7 +249,8 @@ def _textChildStartInParent(child: NVDAObject, parent: NVDAObject, childOffset: 
 	childText = _ia2Text(child)
 	if parentText is None or not childText:
 		return None
-	candidates = utf16Find(parentText, childText)
+	converter = WideStringOffsetConverter(parentText)
+	candidates = [_utf16Offset(converter, i) for i in findAll(parentText, childText)]
 	if not candidates:
 		log.debug("Static text not found in its parent's text")
 		return None
@@ -367,17 +373,17 @@ def sentenceAt(
 		return None
 	text = para.text
 	paraStart = paraBounds.startOffset
-	bounds = sentenceBounds(
-		text,
-		utf16ToIndex(text, targetBounds.startOffset - paraStart),
-	)
+	converter = WideStringOffsetConverter(text)
+	targetOffset = targetBounds.startOffset - paraStart
+	targetIndex, _ = converter.encodedToStrOffsets(targetOffset, targetOffset)
+	bounds = sentenceBounds(text, targetIndex)
 	if bounds is None:
 		return None
 	start, end = bounds
 	return ti.makeTextInfo(
 		textInfos.offsets.Offsets(
-			paraStart + utf16Len(text[:start]),
-			paraStart + utf16Len(text[:end]),
+			paraStart + _utf16Offset(converter, start),
+			paraStart + _utf16Offset(converter, end),
 		),
 	)
 
