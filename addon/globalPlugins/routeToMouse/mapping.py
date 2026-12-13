@@ -57,9 +57,6 @@ HIT_TEST_RETRIES = 6
 HIT_TEST_RETRY_DELAY = 0.03
 """Seconds to wait between hit test attempts."""
 
-READ_MODES = ("word", "line", "sentence")
-"""What can be read after routing, in the order the cycle command steps through them."""
-
 
 class RoutingError(Exception):
 	"""Routing was refused. The message is translated and meant to be spoken."""

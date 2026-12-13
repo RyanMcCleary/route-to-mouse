@@ -19,72 +19,13 @@ import speech
 import textInfos
 import ui
 import winUser
-import wx
-from gui import guiHelper
-from gui.settingsDialogs import NVDASettingsDialog, SettingsPanel
+from gui.settingsDialogs import NVDASettingsDialog
 from logHandler import log
 from scriptHandler import script
 
-from . import mapping
+from . import mapping, settings
 
 addonHandler.initTranslation()
-
-CONF_SECTION = "routeToMouse"
-"""This add-on's section of NVDA's configuration."""
-
-confspec = {
-	"readMode": f"option({', '.join(repr(m) for m in mapping.READ_MODES)}, default='word')",
-	"snapToWord": "boolean(default=True)",
-}
-"""Validation rules for this add-on's configuration section."""
-
-
-def _conf() -> Any:
-	"""This add-on's configuration section.
-
-	Typed Any because NVDA's configuration types don't survive nested indexing.
-	"""
-	return config.conf[CONF_SECTION]
-
-
-def _readModeLabels() -> dict[str, str]:
-	return {
-		# Translators: a choice for what is read after routing to the mouse.
-		"word": _("From the word under the mouse to the end of the line"),
-		# Translators: a choice for what is read after routing to the mouse.
-		"line": _("The whole line"),
-		# Translators: a choice for what is read after routing to the mouse.
-		"sentence": _("The sentence under the mouse"),
-	}
-
-
-class RouteToMouseSettingsPanel(SettingsPanel):
-	# Translators: title of the settings panel for this add-on in NVDA's settings dialog.
-	title = _("Route to Mouse")
-
-	@override
-	def makeSettings(self, sizer: wx.BoxSizer) -> None:
-		# NVDA annotates the parent as wx.Dialog, but takes any window,
-		# and NVDA's own settings panels pass themselves in the same way.
-		helper = guiHelper.BoxSizerHelper(self, sizer=sizer)  # pyright: ignore[reportArgumentType]
-		labels = _readModeLabels()
-		self.readModeChoice = helper.addLabeledControl(
-			# Translators: label of the setting for what is read after routing to the mouse.
-			_("After routing to the mouse, &read:"),
-			wx.Choice,
-			choices=[labels[m] for m in mapping.READ_MODES],
-		)
-		self.readModeChoice.SetSelection(mapping.READ_MODES.index(_conf()["readMode"]))
-		self.snapToWordCheckbox = helper.addItem(
-			# Translators: label of a checkbox in this add-on's settings.
-			wx.CheckBox(self, label=_("Move to the &start of the word under the mouse")),
-		)
-		self.snapToWordCheckbox.SetValue(_conf()["snapToWord"])
-
-	@override
-	def onSave(self) -> None:
-		_conf()["readMode"] = mapping.READ_MODES[self.readModeChoice.GetSelection()]
-		_conf()["snapToWord"] = self.snapToWordCheckbox.GetValue()
 
 
 def _disableInSecureMode(cls: type) -> type:
@@ -101,13 +42,13 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
 	def __init__(self) -> None:
 		super().__init__()
-		config.conf.spec[CONF_SECTION] = confspec
-		NVDASettingsDialog.categoryClasses.append(RouteToMouseSettingsPanel)
+		config.conf.spec[settings.CONF_SECTION] = settings.confspec
+		NVDASettingsDialog.categoryClasses.append(settings.RouteToMouseSettingsPanel)
 
 	@override
 	def terminate(self) -> None:
 		with contextlib.suppress(ValueError):
-			NVDASettingsDialog.categoryClasses.remove(RouteToMouseSettingsPanel)
+			NVDASettingsDialog.categoryClasses.remove(settings.RouteToMouseSettingsPanel)
 		super().terminate()
 
 	@script(
@@ -117,7 +58,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		gestures=iter(("kb:NVDA+numpadPlus", "kb(laptop):NVDA+control+shift+m")),
 	)
 	def script_routeToMouse(self, gesture: inputCore.InputGesture) -> None:
-		conf = _conf()
+		conf = settings.conf()
 		try:
 			x, y = winUser.getCursorPos()
 			result = mapping.resolve(x, y, conf["readMode"], conf["snapToWord"])
@@ -153,8 +94,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		gesture="kb:NVDA+control+numpadPlus",
 	)
 	def script_cycleReadMode(self, gesture: inputCore.InputGesture) -> None:
-		conf = _conf()
-		modes = mapping.READ_MODES
+		conf = settings.conf()
+		modes = settings.READ_MODES
 		conf["readMode"] = modes[(modes.index(conf["readMode"]) + 1) % len(modes)]
 		ui.message(
 			{
